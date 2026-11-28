@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pose-colab"
+version = "0.1.0"
+description = "Multi-person pose estimation and position tracking for Google Colab NVIDIA T4 GPUs via ONNX Runtime CUDA"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "onnxruntime-gpu[cuda,cudnn]>=1.20.0",
+    "opencv-python-headless>=4.9.0",
+    "numpy>=1.26.0",
+    "pillow>=10.0.0",
+    "gradio>=4.44.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+pose-colab = "pose_colab.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["pose_colab*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
