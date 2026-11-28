@@ -153,8 +153,51 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Read live sources synchronously without dropping queued frames.",
     )
 
-    # --- web ---
-    p_web = sub.add_parser("web", help="Launch the Gradio web app (live browser webcam + video upload + JSON).")
+    # --- serve (direct JSON-only live webcam inference server) ---
+    p_srv = sub.add_parser(
+        "serve",
+        help="Start direct JSON-only pose inference server for live webcam clients (no Gradio).",
+    )
+    p_srv.add_argument("-m", "--model", default=DEFAULT_MODEL_NAME, help="Pose model name or .onnx path.")
+    p_srv.add_argument("--host", default="0.0.0.0", help="Server bind host (default: 0.0.0.0).")
+    p_srv.add_argument("--port", type=int, default=8765, help="Server port (default: 8765).")
+    p_srv.add_argument("--device-id", type=int, default=None, help="CUDA GPU index.")
+    p_srv.add_argument("--trt", action="store_true", help="Enable TensorRT FP16 on T4.")
+    p_srv.add_argument("--cpu", action="store_true", help="Force CPU execution.")
+    p_srv.add_argument("--conf", type=float, default=0.30, help="Person confidence threshold.")
+    p_srv.add_argument("--kp-conf", type=float, default=0.30, help="Keypoint visibility threshold.")
+    p_srv.add_argument("--no-track", action="store_true", help="Disable cross-frame person tracking.")
+    p_srv.add_argument(
+        "--tunnel",
+        choices=("none", "cloudflared"),
+        default="none",
+        help="Expose HTTPS endpoint via free Cloudflare Quick Tunnel (`cloudflared`, no account required).",
+    )
+
+    # --- client (local webcam client overlaying returned JSON points) ---
+    p_cli = sub.add_parser(
+        "client",
+        help="Run local webcam client: upload compact JPEGs to notebook server, overlay returned JSON locally.",
+    )
+    p_cli.add_argument("--url", required=True, help="Notebook server URL (e.g. https://xxxx.trycloudflare.com).")
+    p_cli.add_argument("-s", "--source", default="0", help="Local webcam index (default: 0) or stream URL.")
+    p_cli.add_argument("--width", type=int, default=1920, help="Local webcam width (default: 1920).")
+    p_cli.add_argument("--height", type=int, default=1080, help="Local webcam height (default: 1080).")
+    p_cli.add_argument("--fps", type=float, default=30.0, help="Local webcam FPS (default: 30).")
+    p_cli.add_argument("--upload-width", type=int, default=640, help="Downscaled JPEG width uploaded to Colab (default: 640).")
+    p_cli.add_argument("--jpeg-quality", type=int, default=70, help="Uploaded JPEG quality 30-95 (default: 70).")
+    p_cli.add_argument("--conf", type=float, default=None, help="Override person confidence threshold.")
+    p_cli.add_argument("--kp-conf", type=float, default=None, help="Override keypoint confidence threshold.")
+    p_cli.add_argument("--no-track", action="store_true", help="Disable cross-frame person tracking.")
+    p_cli.add_argument("--mirror", action="store_true", help="Mirror local webcam horizontally.")
+    p_cli.add_argument("--no-show", action="store_true", help="Disable local OpenCV preview window.")
+    p_cli.add_argument("-ov", "--output-video", default=None, help="Save local annotated HD video file.")
+    p_cli.add_argument("-ojl", "--output-jsonl", default=None, help="Save received JSONL skeleton frames locally.")
+    p_cli.add_argument("--stdout-json", action="store_true", help="Stream received skeleton JSON to stdout.")
+    p_cli.add_argument("--max-frames", type=int, default=None, help="Stop after N local frames.")
+
+    # --- web (optional Gradio UI) ---
+    p_web = sub.add_parser("web", help="(Optional) Launch the Gradio web app (requires `pip install gradio`).")
     p_web.add_argument("--share", action="store_true", help="Create a public HTTPS gradio.live link (auto-enabled in Colab).")
     p_web.add_argument("--no-share", action="store_true", help="Disable public share link even inside Colab.")
     p_web.add_argument("--host", default="0.0.0.0", help="Server bind host (default: 0.0.0.0).")
@@ -360,9 +403,61 @@ def main(argv: Sequence[str] | None = None) -> int:
     _configure_logging(verbose=args.verbose, quiet=args.quiet)
 
     if args.command is None:
-        from .web_ui import launch_web_ui
+        parser.print_help()
+        return 0
+    if args.command == "serve":
+        from .live_server import PoseInferenceServer
 
-        launch_web_ui()
+        server = PoseInferenceServer(
+            model=args.model,
+            host=args.host,
+            port=args.port,
+            device_id=args.device_id,
+            force_cpu=args.cpu,
+            use_tensorrt=args.trt,
+            conf_threshold=args.conf,
+            kp_threshold=args.kp_conf,
+            enable_tracking=not args.no_track,
+        )
+        local_url = server.start(background=True)
+        print(f"Direct JSON Pose Server active ({server.estimator.provider_label}) at {local_url}")
+        if args.tunnel == "cloudflared":
+            public_url = server.start_cloudflared_tunnel()
+            print(f"Public HTTPS Endpoint : {public_url}")
+            print(f"  Browser live client : {public_url}")
+            print(f"  Local Python client : python client_live.py --url {public_url} --source 0")
+        print("Press Ctrl+C to stop.")
+        try:
+            while True:
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            print("\nStopping server...")
+        finally:
+            server.stop()
+        return 0
+    if args.command == "client":
+        from .live_client import run_live_webcam_client
+
+        summary = run_live_webcam_client(
+            server_url=args.url,
+            source=args.source,
+            width=args.width,
+            height=args.height,
+            fps=args.fps,
+            upload_width=args.upload_width,
+            jpeg_quality=args.jpeg_quality,
+            conf=args.conf,
+            kp_conf=args.kp_conf,
+            track=not args.no_track,
+            show=not args.no_show,
+            output_video=args.output_video,
+            output_jsonl=args.output_jsonl,
+            stdout_json=args.stdout_json,
+            max_frames=args.max_frames,
+            mirror=args.mirror,
+        )
+        if not args.stdout_json:
+            print(f"Client finished: {summary}")
         return 0
     if args.command == "web":
         from .web_ui import launch_web_ui

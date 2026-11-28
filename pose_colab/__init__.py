@@ -10,6 +10,8 @@ from .cuda import (
     list_cuda_devices,
     select_best_device,
 )
+from .live_notebook import DirectNotebookWebcamSession, start_notebook_webcam
+from .live_server import PoseInferenceServer, start_colab_pose_server
 from .models import AVAILABLE_MODELS, list_models, resolve_model_path
 from .pipeline import PipelineConfig, PipelineStats, PosePipeline
 from .pose import (
@@ -33,6 +35,7 @@ __all__ = [
     "COCO_KEYPOINT_NAMES",
     "COCO_SKELETON_EDGES",
     "CudaDevice",
+    "DirectNotebookWebcamSession",
     "FramePoseResult",
     "Keypoint",
     "PersonPose",
@@ -41,6 +44,7 @@ __all__ = [
     "PipelineConfig",
     "PipelineStats",
     "PoseEstimator",
+    "PoseInferenceServer",
     "PosePipeline",
     "SessionInfo",
     "check_t4_environment",
@@ -54,4 +58,6 @@ __all__ = [
     "list_models",
     "resolve_model_path",
     "select_best_device",
+    "start_colab_pose_server",
+    "start_notebook_webcam",
 ]

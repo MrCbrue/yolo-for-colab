@@ -13,10 +13,12 @@ dependencies = [
     "opencv-python-headless>=4.9.0",
     "numpy>=1.26.0",
     "pillow>=10.0.0",
-    "gradio>=4.44.0",
 ]
 
 [project.optional-dependencies]
+gradio = [
+    "gradio>=4.44.0",
+]
 dev = [
     "pytest>=8.0.0",
 ]

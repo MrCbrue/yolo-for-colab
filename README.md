@@ -1,31 +1,51 @@
 # Pose-Colab (Google Colab NVIDIA T4 Edition)
 
-Multi-person pose estimation and position tracking ported from DirectML/Windows to **Google Colab with an NVIDIA Tesla T4 GPU** using **ONNX Runtime CUDA** (`onnxruntime-gpu[cuda,cudnn]`).
+Multi-person pose estimation and position tracking ported to **Google Colab with an NVIDIA Tesla T4 GPU** using **ONNX Runtime CUDA** (`onnxruntime-gpu[cuda,cudnn]`), featuring **direct notebook live webcam interfacing with client-side JSON skeleton overlays (no Gradio required)**.
 
-## Key Changes Made for Google Colab T4
+## Live Webcam Architecture (Upload Small JPEGs → Return JSON Points Only)
 
-1. **CUDA + Optional TensorRT FP16 Backend** ([pose_colab/cuda.py](pose_colab/cuda.py)):
-   - Replaced Windows DirectML (`onnxruntime-directml` + DXGI COM) with **`onnxruntime-gpu[cuda,cudnn]`** (`CUDAExecutionProvider`, plus optional `--trt` `TensorrtExecutionProvider` FP16 Tensor Cores on T4 SM 7.5).
-   - Calls `onnxruntime.preload_dlls(cuda=True, cudnn=True)` automatically so pip-installed CUDA 12 / cuDNN 9 libraries resolve cleanly on Colab.
-   - Enables `enable_mem_pattern = True` and `arena_extend_strategy = "kSameAsRequested"` for T4's 15 GB VRAM.
-   - Upgrades default model to **`yolo11s-pose`** (much higher pose accuracy than nano while still blazingly fast on a T4!).
-2. **Headless Colab Compatibility & Browser-Playable H.264 Output** ([pose_colab/outputs.py](pose_colab/outputs.py), [pose_colab/sources.py](pose_colab/sources.py)):
-   - Switched to **`opencv-python-headless`** (eliminates missing `libGL` / Qt GUI crashes on Colab Linux).
-   - Automatically fast-transcodes OpenCV `.mp4` output to browser-playable **H.264 (`libx264`, `yuv420p`, `+faststart`)** via Colab's pre-installed `ffmpeg` so videos play inline inside Colab notebooks and Gradio.
-3. **Interactive Gradio Web App Replacing Desktop Tkinter** ([pose_colab/web_ui.py](pose_colab/web_ui.py)):
-   - **Live Browser Webcam → Colab T4 → Live Annotated Video + Live JSON** (solves Colab's inability to open your laptop's USB webcam via `cv2.VideoCapture(0)`).
-   - **Video Upload / Google Drive Path → Inline Playable H.264 Video + Downloadable JSON / JSONL**.
-   - **Live RTSP/RTMP/HTTP Stream Capture** + built-in MJPEG viewer embeddable in Colab (`display_mjpeg_iframe`).
-4. **Ready-to-Run Colab Notebook** ([colab_pose_t4.ipynb](colab_pose_t4.ipynb)):
-   - Configured with `accelerator: GPU` / `gpuType: T4` metadata and step-by-step cells for install, T4 benchmark, Gradio web UI, Google Drive video batching, and live streams.
+Instead of streaming heavy annotated video back from Colab through Gradio, live webcams use a **thin-payload client-side overlay architecture**:
 
-## Uploading to Google Colab
+1. The client captures your webcam locally at full native HD (`1280×720` or `1920×1080 @ 30–60 FPS`).
+2. Only a compact downscaled JPEG copy (e.g., `640px` wide @ Q65–70 ≈ **15–25 KB**) is uploaded to the Colab T4 notebook, with at most 1 request in flight so lag never builds up.
+3. The Colab T4 runs CUDA pose estimation + tracking (~3–7 ms) and returns **ONLY lightweight JSON skeleton coordinates** (~1.5–2 KB with normalized `[0, 1]` keypoints, bounding boxes, and foot/torso anchors).
+4. The client smoothly draws the skeletons directly over the crisp, full-resolution local webcam feed — cutting downstream bandwidth by **~100×** and eliminating double video compression!
 
-Upload this folder (`clone_for_colab`) to GitHub or Google Drive (**exclude `.venv/` and `models/`** — Colab installs Linux CUDA wheels and downloads ONNX models automatically), then open **`colab_pose_t4.ipynb`** in Google Colab with **Runtime → Change runtime type → T4 GPU**.
+### Two Direct Ways to Run Live Webcam (No Gradio)
 
-Or run directly from a Colab cell after cloning/entering the repo:
+#### Option A — Directly Inside the Colab Notebook Cell (Zero Tunnels, Zero External App)
+Run Cell 3A in [colab_pose_t4.ipynb](colab_pose_t4.ipynb):
+```python
+from pose_colab import start_notebook_webcam
+session = start_notebook_webcam(model="yolo11s-pose")
+```
+- Uses `google.colab.kernel.invokeFunction` directly between the browser and the Colab T4 Python kernel.
+- Renders a live HTML5 `<video>` + transparent `<canvas>` skeleton overlay right inside the notebook cell, with controls for upload resolution, JPEG quality, overlay toggles, mirror flip, and client-side JSONL recording/download.
+
+#### Option B — Local Python Client App (`client_live.py`) + Direct Notebook JSON Server
+In Cell 3B of [colab_pose_t4.ipynb](colab_pose_t4.ipynb), start the HTTP/1.1 keep-alive `/infer` server + free Cloudflare Quick Tunnel (zero account or auth token needed):
+```python
+from pose_colab import start_colab_pose_server
+server = start_colab_pose_server(model="yolo11s-pose", port=8765, tunnel="cloudflared")
+```
+Then on your local PC (**only needs `opencv-python` and `numpy` — no GPU, no ONNX Runtime, no Gradio**):
+```powershell
+python client_live.py --url https://xxxx.trycloudflare.com --source 0
+```
+- Captures your local webcam at **1920×1080 @ 30/60 FPS** (`--fps 60` supported) and draws T4-computed skeletons locally at full camera FPS!
+- Supports saving local annotated HD video (`--output-video local.mp4`), local JSONL (`--output-jsonl poses.jsonl`), live stdout JSON piping (`--stdout-json`), and interactive hotkeys (`q` quit, `Space` pause, `b`/`k`/`g`/`l`/`h` overlay toggles, `r` reset track IDs, `s` snapshot).
+- You can also open the printed `https://xxxx.trycloudflare.com` URL directly in any browser for a standalone client-side webcam overlay.
+
+### HTTP `/infer` API Reference (For Custom Client Apps)
+- `GET /health` — returns GPU info (`Tesla T4`, `using_cuda`, `frames_served`, `avg_inference_ms`) and COCO keypoint/edge metadata.
+- `POST /infer` (`Content-Type: image/jpeg`, optional query params `?frame_index=0&conf=0.30&kp_conf=0.30&track=1`) — accepts raw JPEG bytes (or JSON `{"image_base64": "..."}`) and returns **JSON skeleton coordinates only**.
+- `POST /reset` — resets persistent tracker IDs.
+- `GET /` — built-in standalone HTML5 client-side webcam overlay page.
+
+## Video Files & Batch Processing on Colab T4
 
 ```bash
+# Install on Google Colab (Runtime -> T4 GPU)
 !pip uninstall -y onnxruntime onnxruntime-directml 2>/dev/null || true
 !pip install -q -r requirements.txt
 !pip install -q --no-deps -e .
@@ -34,21 +54,9 @@ Or run directly from a Colab cell after cloning/entering the repo:
 !pose-colab devices
 !pose-colab benchmark --model yolo11s-pose
 
-# Launch Gradio web app (public HTTPS URL for live browser webcam)
-!pose-colab web --share
-
-# Batch process a video file to H.264 video + JSON skeleton positions
+# Batch process a video file -> browser-playable H.264 MP4 + JSON skeletons
 !pose-colab run --source /content/drive/MyDrive/match.mp4 --model yolo11m-pose \
     --output-video outputs/match_pose.mp4 --output-json outputs/match_poses.json
 ```
 
-## Available Models on T4 (15 GB VRAM)
-
-| Model | Size | Best Use Case on T4 |
-|---|---|---|
-| `yolo11n-pose` | ~12 MB | Maximum FPS live streams |
-| `yolo11s-pose` *(default)* | ~39 MB | Real-time balance of speed & accuracy |
-| `yolo11m-pose` | ~84 MB | Crowded / sports videos (e.g. volleyball) |
-| `yolo11l-pose` | ~105 MB | High-accuracy offline video analysis |
-| `yolo11x-pose` | ~235 MB | Maximum keypoint precision on offline jobs |
-| `yolov8n/s/m-pose` | 13–106 MB | YOLOv8 pose compatibility |
+> **Note:** Exclude `.venv/` and `models/` when uploading this folder to GitHub or Google Drive; Colab installs Linux CUDA wheels and downloads ONNX models automatically. (Optional Gradio UI remains available via `pip install gradio` and `pose-colab web --share`.)
